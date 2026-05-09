@@ -2,13 +2,6 @@ using LinearAlgebra
 using Printf
 using XDiag
 
-# XDiag v0.4.1 provides ProductState iteration and size(::ProductState)::Int,
-# but not length(::ProductState). Julia collection/indexing helpers for iterators
-# query length, so provide the narrow compatibility method here.
-if !hasmethod(Base.length, Tuple{ProductState})
-    Base.length(p::ProductState) = Base.size(p)
-end
-
 const DEFAULT_U = 8.0
 const DEFAULT_LX = 4
 const DEFAULT_LY = 4
@@ -201,105 +194,9 @@ function renyi_sector_metadata(N::Int, Nup::Int, Ndn::Int, A_sites::Vector{Int})
     return sectors
 end
 
-function fixed_popcount_masks(nsites::Int, nparticles::Int)
-    masks = UInt64[]
-    if nparticles < 0 || nparticles > nsites
-        return masks
-    end
-
-    limit = UInt64(1) << nsites
-    for mask in UInt64(0):(limit - UInt64(1))
-        if count_ones(mask) == nparticles
-            push!(masks, mask)
-        end
-    end
-    return masks
-end
-
-function electron_configs(nsites::Int, nup::Int, ndn::Int)
-    configs = Vector{Tuple{UInt64, UInt64}}()
-    for up in fixed_popcount_masks(nsites, nup)
-        for dn in fixed_popcount_masks(nsites, ndn)
-            push!(configs, (up, dn))
-        end
-    end
-    return configs
-end
-
 function complement_sites(N::Int, A_sites::Vector{Int})
     A_set = Set(A_sites)
     return [site for site in 1:N if !(site in A_set)]
-end
-
-function site_label(has_up::Bool, has_dn::Bool)::String
-    if has_up && has_dn
-        return "UpDn"
-    elseif has_up
-        return "Up"
-    elseif has_dn
-        return "Dn"
-    else
-        return "Emp"
-    end
-end
-
-function full_masks(
-    N::Int,
-    A_sites::Vector{Int},
-    B_sites::Vector{Int},
-    upA::UInt64,
-    dnA::UInt64,
-    upB::UInt64,
-    dnB::UInt64,
-)
-    up_full = UInt64(0)
-    dn_full = UInt64(0)
-
-    for (local_idx, site) in enumerate(A_sites)
-        bit = UInt64(1) << (local_idx - 1)
-        full_bit = UInt64(1) << (site - 1)
-        if (upA & bit) != 0
-            up_full |= full_bit
-        end
-        if (dnA & bit) != 0
-            dn_full |= full_bit
-        end
-    end
-
-    for (local_idx, site) in enumerate(B_sites)
-        bit = UInt64(1) << (local_idx - 1)
-        full_bit = UInt64(1) << (site - 1)
-        if (upB & bit) != 0
-            up_full |= full_bit
-        end
-        if (dnB & bit) != 0
-            dn_full |= full_bit
-        end
-    end
-
-    return up_full, dn_full
-end
-
-function product_state_from_masks(N::Int, up_full::UInt64, dn_full::UInt64)
-    labels = String[]
-    for site in 1:N
-        bit = UInt64(1) << (site - 1)
-        push!(labels, site_label((up_full & bit) != 0, (dn_full & bit) != 0))
-    end
-    return ProductState(labels)
-end
-
-function combined_product_state(
-    N::Int,
-    A_sites::Vector{Int},
-    B_sites::Vector{Int},
-    upA::UInt64,
-    dnA::UInt64,
-    upB::UInt64,
-    dnB::UInt64,
-)
-    up_full, dn_full = full_masks(N, A_sites, B_sites, upA, dnA, upB, dnB)
-    return product_state_from_masks(N, up_full, dn_full)
 end
 
 function validate_subsystem!(N::Int, A_sites::Vector{Int})
@@ -309,25 +206,46 @@ function validate_subsystem!(N::Int, A_sites::Vector{Int})
     return nothing
 end
 
-function sector_coefficient_matrix(
-    psi::AbstractVector,
-    block,
-    N::Int,
-    A_sites::Vector{Int},
-    B_sites::Vector{Int},
-    sector::RenyiSector,
-)
-    A_configs = electron_configs(length(A_sites), sector.nupA, sector.ndnA)
-    B_configs = electron_configs(length(B_sites), sector.nupB, sector.ndnB)
-    coeffs = zeros(ComplexF64, length(A_configs), length(B_configs))
+function validate_first_half_cut!(N::Int, A_sites::Vector{Int})
+    expected_A_sites = collect(1:length(A_sites))
+    A_sites == expected_A_sites || error("XDiag Electron block path requires A_sites to be the first contiguous sites")
+    length(A_sites) < N || error("A_sites must not contain every site")
+    return nothing
+end
 
-    for (ia, (upA, dnA)) in enumerate(A_configs)
-        for (ib, (upB, dnB)) in enumerate(B_configs)
-            pstate = combined_product_state(N, A_sites, B_sites, upA, dnA, upB, dnB)
-            coeffs[ia, ib] = ComplexF64(psi[index(block, pstate)])
+function product_state_strings(pstate)::Vector{String}
+    states = String[]
+    for state in pstate
+        push!(states, String(state))
+    end
+    return states
+end
+
+function combined_product_state_from_blocks(psA, psB)::ProductState
+    states_A = product_state_strings(psA)
+    states_B = product_state_strings(psB)
+    full_states = vcat(states_A, states_B)
+    return ProductState(full_states)
+end
+
+function sector_index_matrix(block, blockA, blockB)::Matrix{Int}
+    indices = Matrix{Int}(undef, dim(blockA), dim(blockB))
+
+    for (ia, psA) in enumerate(blockA)
+        for (ib, psB) in enumerate(blockB)
+            p_aux = combined_product_state_from_blocks(psA, psB)
+            indices[ia, ib] = Int(index(block, p_aux))
         end
     end
 
+    return indices
+end
+
+function sector_coefficient_matrix_from_indices(psi::AbstractVector, indices::AbstractMatrix{<:Integer})::Matrix{ComplexF64}
+    coeffs = Matrix{ComplexF64}(undef, size(indices))
+    for idx in eachindex(indices)
+        coeffs[idx] = ComplexF64(psi[indices[idx]])
+    end
     return coeffs
 end
 
@@ -342,16 +260,21 @@ function mixed_renyi2_for_states(
 )
     length(state_vectors) == length(weights) || error("number of states must match number of weights")
     validate_subsystem!(N, A_sites)
+    validate_first_half_cut!(N, A_sites)
 
     B_sites = complement_sites(N, A_sites)
+    B_sites == collect((length(A_sites) + 1):N) || error("XDiag Electron block path requires B_sites to follow A_sites contiguously")
     sectors = renyi_sector_metadata(N, Nup, Ndn, A_sites)
     sector_stats = RenyiSectorStats[]
     total_trace = 0.0
     total_purity = 0.0
 
     for sector in sectors
+        blockA = Electron(length(A_sites), sector.nupA, sector.ndnA)
+        blockB = Electron(length(B_sites), sector.nupB, sector.ndnB)
+        indices = sector_index_matrix(block, blockA, blockB)
         amplitudes = [
-            sector_coefficient_matrix(psi, block, N, A_sites, B_sites, sector)
+            sector_coefficient_matrix_from_indices(psi, indices)
             for psi in state_vectors
         ]
         stats = mixed_rho_stats_from_amplitudes(amplitudes, weights)

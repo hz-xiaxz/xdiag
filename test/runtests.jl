@@ -62,6 +62,22 @@ end
     @test bell_stats.purity ≈ 0.5
 end
 
+@testset "sector index matrices use Electron blocks" begin
+    block = Electron(4, 2, 2)
+    blockA = Electron(2, 1, 1)
+    blockB = Electron(2, 1, 1)
+
+    indices = sector_index_matrix(block, blockA, blockB)
+    @test size(indices) == (dim(blockA), dim(blockB))
+    @test eltype(indices) == Int
+    @test all(1 .<= indices .<= dim(block))
+    @test length(unique(vec(indices))) == length(indices)
+
+    psi = ComplexF64.(1:dim(block))
+    coeffs = sector_coefficient_matrix_from_indices(psi, indices)
+    @test coeffs == psi[indices]
+end
+
 @testset "text filename" begin
     @test output_filename(8.0, 4, 4, 20.0) == "mixed_renyi2_U8.0_Lx4_Ly4_beta20.0.txt"
     @test endswith(output_filename(-2.0, 4, 4, 20.0), ".txt")
