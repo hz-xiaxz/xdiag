@@ -46,8 +46,8 @@ function thermal_weights(energies::AbstractVector{<:Real}, beta::Real)
     beta >= 0 || error("beta must be non-negative")
 
     e0 = minimum(energies)
-    shifted = Float64.(energies) .- Float64(e0)
-    raw = exp.(-Float64(beta) .* shifted)
+    shifted = @. Float64(energies) - Float64(e0)
+    raw = @. exp(-Float64(beta) * shifted)
     Z = sum(raw)
     Z > 0 || error("thermal partition weight underflowed to zero")
     return raw ./ Z
